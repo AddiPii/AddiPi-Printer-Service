@@ -14,6 +14,22 @@ export type healthMessageType = {
     time: string
 }
 
+export type StallReasonCode =
+    | 'nozzle_cooled_bed_hot'
+    | 'printer_idle_job_still_printing'
+    | 'printer_paused'
+    | 'printer_error_or_offline'
+    | 'agent_unreachable'
+    | 'progress_stalled';
+
+export interface StallDetails {
+    progress?: number;
+    printerState?: string;
+    nozzleTemp?: number;
+    bedTemp?: number;
+    stalledMinutes: number;
+}
+
 export interface TelemetryMessage {
     event: string;
     timestamp: string;
