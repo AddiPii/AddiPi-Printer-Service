@@ -123,6 +123,10 @@ export async function cancelJob(req: Request, res: Response): Promise<void> {
 
         job.status = 'cancelled'
         job.cancelledAt = new Date().toISOString()
+        job.isStalled = false
+        job.stalledAt = undefined
+        job.stallReason = undefined
+        job.stallDetails = undefined
 
         await container.item(jobId, jobId).replace(job)
 
@@ -343,6 +347,12 @@ export async function getJobProgress(req: Request, res: Response): Promise<void>
             printTimeLeft: job.printTimeLeft || 0,
             startedAt: job.startedAt,
             lastUpdatedAt: job.lastUpdatedAt,
+            lastProgressChangedAt: job.lastProgressChangedAt,
+            lastTelemetryAt: job.lastTelemetryAt,
+            isStalled: Boolean(job.isStalled),
+            stalledAt: job.stalledAt,
+            stallReason: job.stallReason,
+            stallDetails: job.stallDetails,
             deviceId: job.deviceId
         }
 
@@ -389,6 +399,13 @@ export async function retryJob(req: Request, res: Response): Promise<void> {
         job.delayedReason = undefined
         job.startCommandFailedAt = undefined
         job.startCommandError = undefined
+        job.isStalled = false
+        job.stalledAt = undefined
+        job.stallReason = undefined
+        job.stallDetails = undefined
+        job.stallAlertSentAt = undefined
+        job.lastProgressChangedAt = undefined
+        job.lastTelemetryAt = undefined
         job.progress = 0
 
         await container.item(jobId, jobId).replace(job)
