@@ -3,6 +3,7 @@ import type { Container } from '@azure/cosmos';
 import { initCosmosContainer } from '../db/initCosmosContainer.js';
 import { CONFIG } from '../config/config.js';
 import type { StallDetails, StallReasonCode } from '../type.js';
+import { resolveAlertRecipients, sendPrintStallEmail } from './alertMailService.js';
 
 const MINUTE = 60 * 1000;
 export const STALL_THRESHOLD_MS = 15 * MINUTE;
@@ -11,6 +12,10 @@ const DEFAULT_DEVICE_ID = 'raspberry-pi-mkt-01';
 
 const serviceClient: ServiceClient = ServiceClient.fromConnectionString(
   CONFIG.IOT_HUB_SERVICE_CS
+);
+const jobsContainer: Container = initCosmosContainer(
+  CONFIG.COSMOS_ENDPOINT,
+  CONFIG.COSMOS_KEY
 );
 
 interface PrintingJob {
@@ -80,14 +85,6 @@ export function parseUtcTimestampMs(timestamp?: string): number | null {
   }
   const ms = Date.parse(normalized);
   return Number.isNaN(ms) ? null : ms;
-}
-
-function getAdminRecipients(): string[] {
-  if (!CONFIG.ADMIN_ALERT_EMAILS) return [];
-  return CONFIG.ADMIN_ALERT_EMAILS
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
 }
 
 async function fetchLiveDeviceStatus(deviceId: string): Promise<LivePrinterStatus | null> {
@@ -162,47 +159,59 @@ async function sendStallAlert(
   details: StallDetails
 ): Promise<void> {
   const messages = STALL_MESSAGES[reasonCode];
-  const payload = {
-    event: 'print_stalled',
+  const needsRecipients =
+    Boolean(CONFIG.EMAIL_USER && CONFIG.EMAIL_PASSWORD) || Boolean(CONFIG.ALERT_WEBHOOK_URL);
+  const recipients = needsRecipients ? await resolveAlertRecipients(job.userEmail) : [];
+
+  await sendPrintStallEmail({
     jobId: job.id,
-    fileId: job.fileId,
-    originalFileName: job.originalFileName,
+    fileName: job.originalFileName || job.fileId,
     userEmail: job.userEmail,
-    adminEmails: getAdminRecipients(),
-    stallReason: reasonCode,
-    stallDetails: details,
-    message: `${messages.pl} / ${messages.en}`,
+    recipients,
+    reasonCode,
     messagePl: messages.pl,
     messageEn: messages.en,
-    timestamp: new Date().toISOString(),
-  };
+    details,
+  });
 
-  if (!CONFIG.ALERT_WEBHOOK_URL) {
-    console.warn('[StallMonitor] ALERT_WEBHOOK_URL not set. Fallback log:', payload);
-    return;
-  }
+  if (CONFIG.ALERT_WEBHOOK_URL) {
+    const payload = {
+      event: 'print_stalled',
+      jobId: job.id,
+      fileId: job.fileId,
+      originalFileName: job.originalFileName,
+      userEmail: job.userEmail,
+      adminEmails: recipients,
+      stallReason: reasonCode,
+      stallDetails: details,
+      message: `${messages.pl} / ${messages.en}`,
+      messagePl: messages.pl,
+      messageEn: messages.en,
+      timestamp: new Date().toISOString(),
+    };
 
-  try {
-    const response = await fetch(CONFIG.ALERT_WEBHOOK_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    try {
+      const response = await fetch(CONFIG.ALERT_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
 
-    if (!response.ok) {
-      console.error(
-        '[StallMonitor] Webhook notification failed:',
-        response.status,
-        response.statusText
-      );
+      if (!response.ok) {
+        console.error(
+          '[StallMonitor] Webhook notification failed:',
+          response.status,
+          response.statusText
+        );
+      }
+    } catch (error) {
+      console.error('[StallMonitor] Webhook notification error:', error);
     }
-  } catch (error) {
-    console.error('[StallMonitor] Webhook notification error:', error);
   }
 }
 
 export async function monitorStalledPrints(): Promise<void> {
-  const container: Container = initCosmosContainer(CONFIG.COSMOS_ENDPOINT, CONFIG.COSMOS_KEY);
+  const container: Container = jobsContainer;
 
   if (!container) {
     console.error('[StallMonitor] Cosmos DB container not initialized.');
