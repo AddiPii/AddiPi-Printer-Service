@@ -112,9 +112,17 @@ export class TelemetryListener {
                 .read()
 
             if(job) {
+                const nowIso = new Date().toISOString()
                 job.status = 'printing'
                 job.startedAt = message.timestamp
                 job.deviceId = message.deviceId
+                job.lastTelemetryAt = nowIso
+                job.lastProgressChangedAt = nowIso
+                job.isStalled = false
+                job.stalledAt = undefined
+                job.stallReason = undefined
+                job.stallDetails = undefined
+                job.stallAlertSentAt = undefined
 
                 await this.container
                     .item(message.jobId, message.jobId)
@@ -138,10 +146,29 @@ export class TelemetryListener {
                 .read()
             
             if(job) {
-                job.progress = message.progress || 0
+                const nowIso = new Date().toISOString()
+                const previousProgress = typeof job.progress === 'number' ? job.progress : 0
+                const nextProgress = typeof message.progress === 'number' ? message.progress : 0
+                const progressChanged = Math.abs(nextProgress - previousProgress) >= 0.01
+
+                job.progress = nextProgress
                 job.printTime = message.printTime || 0
                 job.printTimeLeft = message.printTimeLeft || 0
-                job.lastUpdatedAt = message.timestamp || 0
+                job.lastUpdatedAt = message.timestamp || nowIso
+                job.lastTelemetryAt = nowIso
+
+                if (progressChanged || !job.lastProgressChangedAt) {
+                    job.lastProgressChangedAt = nowIso
+                }
+
+                if (progressChanged && job.isStalled) {
+                    job.isStalled = false
+                    job.stalledAt = undefined
+                    job.stallReason = undefined
+                    job.stallDetails = undefined
+                    job.stallAlertSentAt = undefined
+                    console.log(`Job ${message.jobId} progress resumed (${nextProgress.toFixed(1)}%), cleared stall flag`)
+                }
 
                 await this.container
                     .item(message.jobId, message.jobId)
@@ -171,6 +198,10 @@ export class TelemetryListener {
                 job.completedAt = message.timestamp
                 job.printDuration = message.printDuration || 0
                 job.progress = 100
+                job.isStalled = false
+                job.stalledAt = undefined
+                job.stallReason = undefined
+                job.stallDetails = undefined
 
                 await this.container
                     .item(message.jobId, message.jobId)
@@ -197,6 +228,10 @@ export class TelemetryListener {
                 job.status = 'failed'
                 job.failedAt = message.timestamp
                 job.failureReason = message.reason || 'Unknown error'
+                job.isStalled = false
+                job.stalledAt = undefined
+                job.stallReason = undefined
+                job.stallDetails = undefined
 
                 await this.container
                     .item(message.jobId, message.jobId)
@@ -222,6 +257,10 @@ export class TelemetryListener {
             if (job) {
                 job.status = 'cancelled'
                 job.cancelledAt = message.timestamp
+                job.isStalled = false
+                job.stalledAt = undefined
+                job.stallReason = undefined
+                job.stallDetails = undefined
 
                 await this.container
                     .item(message.jobId, message.jobId)
