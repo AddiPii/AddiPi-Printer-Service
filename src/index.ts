@@ -9,6 +9,7 @@ import type { healthMessageType } from './type.js';
 import { TelemetryListener } from './services/telemetryListener.js';
 import { printerRouter } from './routes/printerRoutes.js';
 import { monitorPrinterReadiness } from './services/printerReadinessMonitor.js';
+import { monitorStalledPrints } from './services/printStallMonitor.js';
 
 
 const PORT: number = CONFIG.PORT
@@ -24,6 +25,9 @@ console.log('Scheduler runs every minute')
 
 cron.schedule('*/5 * * * *', monitorPrinterReadiness)
 console.log('Readiness monitor runs every 5 minutes')
+
+cron.schedule('*/2 * * * *', monitorStalledPrints)
+console.log('Stall monitor runs every 2 minutes')
 
 
 const app = express()
