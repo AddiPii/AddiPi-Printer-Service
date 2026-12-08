@@ -3,6 +3,7 @@ import type { Container } from "@azure/cosmos";
 import { initCosmosContainer } from "../db/initCosmosContainer.js";
 import { CONFIG } from "../config/config.js";
 import type { TelemetryMessage } from "../type.js";
+import { sendPrintCompletedEmail, sendPrintFailedEmail } from "./alertMailService.js";
 
 
 export class TelemetryListener {
@@ -194,20 +195,40 @@ export class TelemetryListener {
                 .read()
 
             if (job) {
+                const shouldSendEmail = !job.completionEmailSentAt
+                const nowIso = new Date().toISOString()
+
                 job.status = 'completed'
-                job.completedAt = message.timestamp
+                job.completedAt = message.timestamp || nowIso
                 job.printDuration = message.printDuration || 0
                 job.progress = 100
                 job.isStalled = false
                 job.stalledAt = undefined
                 job.stallReason = undefined
                 job.stallDetails = undefined
+                if (shouldSendEmail) {
+                    job.completionEmailSentAt = nowIso
+                }
 
                 await this.container
                     .item(message.jobId, message.jobId)
                     .replace(job)
 
                 console.log(`Job ${message.jobId} completed successfully`)
+
+                if (shouldSendEmail) {
+                    try {
+                        await sendPrintCompletedEmail({
+                            jobId: message.jobId,
+                            fileName: job.originalFileName || job.fileId,
+                            userEmail: job.userEmail,
+                            printDuration: job.printDuration,
+                            completedAt: job.completedAt,
+                        })
+                    } catch (mailErr) {
+                        console.error(`Error sending completion email for job ${message.jobId}:`, mailErr)
+                    }
+                }
             }
         } catch (err) {
             console.error(`Error marking job ${message.jobId} as completed:`, err)
@@ -225,19 +246,41 @@ export class TelemetryListener {
                 .read()
 
             if (job) {
+                const shouldSendEmail = !job.failureEmailSentAt
+                const nowIso = new Date().toISOString()
+                const lastProgress = typeof job.progress === 'number' ? job.progress : 0
+
                 job.status = 'failed'
-                job.failedAt = message.timestamp
+                job.failedAt = message.timestamp || nowIso
                 job.failureReason = message.reason || 'Unknown error'
                 job.isStalled = false
                 job.stalledAt = undefined
                 job.stallReason = undefined
                 job.stallDetails = undefined
+                if (shouldSendEmail) {
+                    job.failureEmailSentAt = nowIso
+                }
 
                 await this.container
                     .item(message.jobId, message.jobId)
                     .replace(job)
 
                 console.log(`Job ${message.jobId} failed: ${message.reason}`)
+
+                if (shouldSendEmail) {
+                    try {
+                        await sendPrintFailedEmail({
+                            jobId: message.jobId,
+                            fileName: job.originalFileName || job.fileId,
+                            userEmail: job.userEmail,
+                            reason: job.failureReason,
+                            progress: lastProgress,
+                            failedAt: job.failedAt,
+                        })
+                    } catch (mailErr) {
+                        console.error(`Error sending failure email for job ${message.jobId}:`, mailErr)
+                    }
+                }
             }
         } catch (err) {
             console.error(`Error marking job ${message.jobId} as failed:`, err)
