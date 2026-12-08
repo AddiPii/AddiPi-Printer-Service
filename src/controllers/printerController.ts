@@ -404,6 +404,8 @@ export async function retryJob(req: Request, res: Response): Promise<void> {
         job.stallReason = undefined
         job.stallDetails = undefined
         job.stallAlertSentAt = undefined
+        job.completionEmailSentAt = undefined
+        job.failureEmailSentAt = undefined
         job.lastProgressChangedAt = undefined
         job.lastTelemetryAt = undefined
         job.progress = 0
