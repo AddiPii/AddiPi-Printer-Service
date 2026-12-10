@@ -283,6 +283,69 @@ export async function getPrinterStatus(req: Request, res: Response): Promise<voi
     }
 }
 
+// POST /printer/light - Wlacz/wylacz/przelacz lampke drukarki
+export async function setPrinterLight(req: Request, res: Response): Promise<void> {
+    try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {}
+        const deviceId =
+            (body.deviceId as string) ||
+            (req.query.deviceId as string) ||
+            'raspberry-pi-mkt-01'
+
+        const methodPayload: Record<string, unknown> = {}
+        if (typeof body.enabled === 'boolean') {
+            methodPayload.enabled = body.enabled
+        } else if (typeof body.action === 'string') {
+            methodPayload.action = body.action
+        } else {
+            methodPayload.action = 'toggle'
+        }
+
+        const methodParams = {
+            methodName: 'setLight',
+            payload: methodPayload,
+            responseTimeoutInSeconds: 15
+        }
+
+        console.log('Wywoluje metode setLight dla:', deviceId, methodPayload)
+
+        const result = await serviceClient.invokeDeviceMethod(deviceId, methodParams) as any
+        const methodResult = result?.result
+
+        if (methodResult && methodResult.status === 200) {
+            const payload = typeof methodResult.payload === 'string'
+                ? JSON.parse(methodResult.payload)
+                : methodResult.payload
+
+            res.json({
+                deviceId,
+                ...payload
+            })
+        } else {
+            res.status(503).json({
+                error: 'Device failed to toggle light',
+                deviceId,
+                methodResult
+            })
+        }
+    } catch (error) {
+        console.error('Exception during setLight:', error)
+        const errorMessage = error instanceof Error ? error.message : String(error)
+
+        if (errorMessage.includes('504') || errorMessage.includes('Timed out')) {
+            res.status(504).json({
+                error: 'Device timeout',
+                message: 'Device did not respond to light command in time.'
+            })
+        } else {
+            res.status(503).json({
+                error: 'Failed to control printer light',
+                message: errorMessage
+            })
+        }
+    }
+}
+
 // GET /printer/metrics - Metryki dla dashboardu
 export async function getMetrics(req: Request, res: Response): Promise<void> {
     try {
