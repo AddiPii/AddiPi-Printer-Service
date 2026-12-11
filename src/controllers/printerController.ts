@@ -346,6 +346,60 @@ export async function setPrinterLight(req: Request, res: Response): Promise<void
     }
 }
 
+// POST /printer/connect - Wymus polaczenie OctoPrint z drukarka
+export async function connectPrinter(req: Request, res: Response): Promise<void> {
+    try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {}
+        const deviceId =
+            (body.deviceId as string) ||
+            (req.query.deviceId as string) ||
+            'raspberry-pi-mkt-01'
+
+        const methodParams = {
+            methodName: 'connectPrinter',
+            payload: {},
+            responseTimeoutInSeconds: 30
+        }
+
+        console.log('Wywoluje metode connectPrinter dla:', deviceId)
+
+        const result = await serviceClient.invokeDeviceMethod(deviceId, methodParams) as any
+        const methodResult = result?.result
+
+        if (methodResult && methodResult.status === 200) {
+            const payload = typeof methodResult.payload === 'string'
+                ? JSON.parse(methodResult.payload)
+                : methodResult.payload
+
+            res.json({
+                deviceId,
+                ...payload
+            })
+        } else {
+            res.status(503).json({
+                error: 'Device failed to connect printer',
+                deviceId,
+                methodResult
+            })
+        }
+    } catch (error) {
+        console.error('Exception during connectPrinter:', error)
+        const errorMessage = error instanceof Error ? error.message : String(error)
+
+        if (errorMessage.includes('504') || errorMessage.includes('Timed out')) {
+            res.status(504).json({
+                error: 'Device timeout',
+                message: 'Device did not respond to connect command in time.'
+            })
+        } else {
+            res.status(503).json({
+                error: 'Failed to connect printer',
+                message: errorMessage
+            })
+        }
+    }
+}
+
 // GET /printer/metrics - Metryki dla dashboardu
 export async function getMetrics(req: Request, res: Response): Promise<void> {
     try {
