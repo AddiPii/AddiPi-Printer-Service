@@ -5,6 +5,7 @@ import {
     cancelJob,
     getPrinterStatus,
     setPrinterLight,
+    connectPrinter,
     getMetrics,
     getJobProgress,
     retryJob,
@@ -28,5 +29,6 @@ printerRouter.delete('/jobs/:jobId', requireAuth ,requireAdmin ,deleteJob);
 
 printerRouter.get('/status', getPrinterStatus);
 printerRouter.post('/light', requireAuth, setPrinterLight);
+printerRouter.post('/connect', requireAuth, connectPrinter);
 
 printerRouter.get('/metrics', getMetrics);
