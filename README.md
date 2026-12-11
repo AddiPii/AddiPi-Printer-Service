@@ -31,28 +31,41 @@ This README provides a comprehensive overview of the project, including architec
 
 ## Project overview
 
-- Purpose: execute scheduled print jobs by sending a `print_start` command to devices via Azure IoT Hub and record status updates in Cosmos DB.
-- Stack: TypeScript, Node.js, Express, Azure SDKs, Docker.
+- Purpose: manage print job lifecycle in Cosmos DB, verify printer readiness before starting jobs, invoke device Direct Methods (`startPrint`, `cancelPrint`, `getStatus`, `setLight`, `connectPrinter`) via Azure IoT Hub, consume real-time device telemetry, monitor print stalls, and send localized email/webhook notifications.
+- Stack: TypeScript, Node.js, Express, Azure Cosmos DB, Azure IoT Hub & Event Hubs SDKs, Nodemailer, Docker.
 
 ## Architecture and components
 
-- `src/` — main service code (Express app, scheduler, Cosmos and IoT integrations).
+- `src/` — main service code (Express REST API, background monitors, Cosmos DB, and IoT Hub integrations):
+  - `controllers/printerController.ts` & `routes/printerRoutes.ts` — REST endpoints for job management, readiness confirmation, printer status, preview light control, manual OctoPrint connection, and dashboard metrics.
+  - `services/startScheludedJobs.ts` — cron scheduler moving due jobs to `waiting_for_printer_ready` when the printer queue is free.
+  - `services/printerReadinessMonitor.ts` — sends readiness reminders (`60m`, `3h`, `12h`) and marks unconfirmed jobs as `delayed` / auto-cancelled.
+  - `services/telemetryListener.ts` — listens to IoT Hub D2C telemetry (`print_started`, `print_progress`, `print_completed`, `print_failed`, `print_cancelled`), updates job progress in Cosmos DB, and dispatches completion/failure emails.
+  - `services/printStallMonitor.ts` — detects stalled active prints (e.g. filament runout / cooled nozzle with heated bed, paused state in OctoPrint, offline/error printer state, unreachable agent, or >15 minutes without progress change) and triggers alerts.
+  - `services/alertMailService.ts` — sends localized (PL/EN) email notifications and webhook payloads.
 - Cosmos DB client: `@azure/cosmos` (database `addipi`, container `jobs` by default).
 - IoT communication:
-  - `azure-iot-device` and `azure-iot-device-mqtt` for device-side interactions (device SDK)
-  - `azure-iothub` for service-side operations (invoke device direct methods)
-- Scheduler: `node-cron`, configured to run every minute.
-- Dockerfile: multi-stage build to produce a small runtime image.
-- Compose files: service-level and top-level compose (monorepo orchestration).
+  - `azure-iothub` for service-side operations (invoking device Direct Methods)
+  - `@azure/event-hubs` for consuming IoT Hub device telemetry
+  - `azure-iot-device` / `azure-iot-device-mqtt` for device simulator utilities
 
 ## Environment variables
 
-Required variables (examples):
+Required variables:
 
-- `IOT_CONN_STRING` or `IOT_HUB_SERVICE_CS` — IoT Hub connection string (device or service string depending on operation). Example: `HostName=...;DeviceId=...;SharedAccessKey=...`.
+- `IOT_HUB_SERVICE_CS` — Azure IoT Hub service connection string used to invoke Direct Methods on the Raspberry Pi agent.
+- `IOT_HUB_EVENT_HUB_CS` — Event Hub-compatible IoT Hub endpoint connection string used by `TelemetryListener`.
 - `COSMOS_ENDPOINT` — Cosmos DB endpoint, e.g. `https://<account>.documents.azure.com:443/`
 - `COSMOS_KEY` — primary key for Cosmos DB
-- `PRINTER_PORT` — optional HTTP port (default: `3050`)
+
+Optional variables:
+
+- `PRINTER_PORT` — HTTP port (default: `3050`)
+- `AUTH_SERVICE_URL` — Auth Service base URL for JWT verification (default: `http://host.docker.internal:3001`)
+- `FRONTEND_URL` — Frontend base URL used in email notification links (default: `http://localhost:5173`)
+- `EMAIL_USER` & `EMAIL_PASSWORD` — SMTP credentials for sending print readiness, stall, completion, and failure emails
+- `ADMIN_EMAIL` / `ADMIN_ALERT_EMAILS` — comma-separated list of administrator email addresses receiving operational alerts
+- `ALERT_WEBHOOK_URL` — optional webhook URL for stall and error notifications
 
 Notes:
 
@@ -75,10 +88,20 @@ Start in development (hot reload):
 npm run dev
 ```
 
-Endpoints:
+### REST API Endpoints
 
-- `GET /` — basic health/status
-- `GET /printer/health` — returns `{ ok: true, time: "YYYYMMDD_HHMMSS" }`
+- `GET /` & `GET /printer/health` — returns `{ ok: true, time: "YYYYMMDD_HHMMSS" }`
+- `GET /printer/jobs` — list print jobs (query params: `status`, `limit`, `offset`)
+- `GET /printer/jobs/:jobId` — get details of a specific job (`requireAuth`)
+- `GET /printer/jobs/:jobId/progress` — live progress and stall diagnostics (`isStalled`, `stallReason`, `stallDetails`)
+- `POST /printer/jobs/:jobId/confirm-ready` — confirm clean bed & filament readiness and trigger `startPrint` on the device (`requireAuth`, job owner or admin)
+- `POST /printer/jobs/:jobId/cancel` — cancel scheduled or active job (`requireAuth`, job owner or admin; invokes `cancelPrint` if printing)
+- `POST /printer/jobs/:jobId/retry` — reset a `failed` or `cancelled` job back to `pending` (`requireAuth`)
+- `DELETE /printer/jobs/:jobId` — delete a finished/cancelled job (`requireAuth` + `requireAdmin`)
+- `GET /printer/status` — live printer status (`printerState`, `isConnected`, `isConnecting`, `connectionState`, `lightOn`, `temperature`, `progress`) via `getStatus` Direct Method
+- `POST /printer/light` — toggle or set GPIO camera preview LED light via `setLight` Direct Method (`requireAuth`)
+- `POST /printer/connect` — force OctoPrint ↔ printer serial connection via `connectPrinter` Direct Method (`requireAuth`)
+- `GET /printer/metrics` — aggregated job counts (`queued`, `printing`, `waitingForReady`, `delayed`, `completed`, `failed`, `cancelled`, `failed24h`, `total`)
 
 ## Build and production run
 
@@ -124,16 +147,17 @@ docker compose up --build
 
 If the repository contains multiple services (e.g. `AddiPi-Printer-Service`, `AddiPi-Files-Service`, `AddiPi-Queue-Service`), a top-level `docker-compose.yml` orchestrates all services. Paths in the compose file are relative to the compose file location — if you move the compose file, update the `build.context` references.
 
-## Scheduling and date handling
+## Scheduling, readiness confirmation, and stall monitoring
 
-- The scheduler runs once per minute and finds `scheduled` jobs whose `scheduledAt` is <= now.
-- The service accepts `scheduledAt` in flexible ISO formats such as `2025-11-26T16:50` (without seconds). The code normalizes and parses these strings before making scheduling decisions.
-- Display and logs use the format `%Y%m%d_%H%M%S` (example: `20251126_142530`).
+- The scheduler runs every minute and moves the next due `pending` / `scheduled` job (`scheduledAt <= now` or immediate) into `waiting_for_printer_ready` when no other job is currently printing or waiting.
+- Once the user or admin confirms printer readiness (`POST /printer/jobs/:jobId/confirm-ready`), the job transitions to `printing` and `startPrint` is invoked on the Raspberry Pi agent.
+- While a job is `printing`, `printStallMonitor` periodically checks telemetry freshness and live device status (`getStatus`) to detect filament runouts, pauses, or connection drops and notifies the user and admins.
+- The service accepts `scheduledAt` in flexible ISO formats such as `2025-11-26T16:50` (without seconds).
 
 ## Integration with Azure IoT Hub
 
-- Use `azure-iothub` to invoke direct methods on devices (e.g. `startPrint`) and `azure-iot-device` for device clients.
-- Because packages can export differently under CJS/ESM, the code detects and falls back to `default` exports when necessary.
+- Uses `azure-iothub` (`ServiceClient.invokeDeviceMethod`) to invoke Direct Methods on the Raspberry Pi agent: `startPrint`, `cancelPrint`, `getStatus`, `setLight`, and `connectPrinter`.
+- Uses `@azure/event-hubs` (`EventHubConsumerClient`) to process real-time telemetry events emitted by the agent.
 
 ## Logging, errors and retries
 
@@ -211,28 +235,41 @@ Poniższy README zawiera kompleksowy przegląd projektu, w tym architekturę, zm
 
 ## Przegląd projektu
 
-- Cel: wykonywanie zaplanowanych zadań drukowania przez wysłanie polecenia `print_start` do urządzeń za pośrednictwem Azure IoT Hub i zapisywanie aktualizacji statusu w Cosmos DB.
-- Stos technologiczny: TypeScript, Node.js, Express, SDK Azure, Docker.
+- Cel: zarządzanie cyklem życia zadań drukowania w Cosmos DB, weryfikacja gotowości drukarki przed startem wydruku, wywoływanie Direct Methods na urządzeniu (`startPrint`, `cancelPrint`, `getStatus`, `setLight`, `connectPrinter`) przez Azure IoT Hub, odbieranie telemetrii w czasie rzeczywistym, wykrywanie zatrzymań druku (stall monitoring) oraz wysyłanie powiadomień e-mail/webhook.
+- Stos technologiczny: TypeScript, Node.js, Express, Azure Cosmos DB, SDK Azure IoT Hub i Event Hubs, Nodemailer, Docker.
 
 ## Architektura i składniki
 
-- `src/` — główny kod usługi (aplikacja Express, scheduler, integracje z Cosmos i IoT).
+- `src/` — główny kod usługi (REST API Express, monitory w tle, integracje z Cosmos DB i IoT Hub):
+  - `controllers/printerController.ts` oraz `routes/printerRoutes.ts` — endpointy REST do zarządzania zadaniami, potwierdzania gotowości stołu, pobierania statusu drukarki, sterowania oświetleniem LED, wymuszania połączenia z drukarką w OctoPrincie oraz pobierania metryk.
+  - `services/startScheludedJobs.ts` — harmonogram cron przenoszący zadania do stanu `waiting_for_printer_ready`, gdy drukarka jest wolna.
+  - `services/printerReadinessMonitor.ts` — wysyła przypomnienia o potwierdzeniu gotowości (`60m`, `3h`, `12h`) oraz oznacza niepotwierdzone zadania jako `delayed` lub automatycznie je anuluje.
+  - `services/telemetryListener.ts` — nasłuchuje telemetrii z IoT Hub (`print_started`, `print_progress`, `print_completed`, `print_failed`, `print_cancelled`), aktualizuje postęp w Cosmos DB oraz wysyła maile o zakończeniu lub błędzie druku.
+  - `services/printStallMonitor.ts` — wykrywa zatrzymanie postępu aktywnego wydruku (np. koniec filamentu / wychłodzona dysza przy gorącym stole, pauza w OctoPrincie, utrata połączenia z drukarką, brak odpowiedzi agenta lub >15 min bez zmiany postępu) i wysyła alerty.
+  - `services/alertMailService.ts` — wysyła dwujęzyczne (PL/EN) powiadomienia e-mail oraz wywołania webhook.
 - Klient Cosmos DB: `@azure/cosmos` (domyślnie baza `addipi`, kontener `jobs`).
 - Komunikacja IoT:
-  - `azure-iot-device` i `azure-iot-device-mqtt` dla klienta urządzenia (device SDK)
-  - `azure-iothub` dla operacji po stronie serwisu (invoke direct methods)
-- Harmonogram: `node-cron`, skonfigurowany do uruchamiania co minutę.
-- `Dockerfile`: multi-stage build generujący niewielki obraz runtime.
-- Pliki Compose: plik na poziomie serwisu i najwyższy poziom dla orkiestracji monorepo.
+  - `azure-iothub` dla operacji po stronie serwisu (wywoływanie Direct Methods na urządzeniu)
+  - `@azure/event-hubs` do odbierania telemetrii z IoT Hub
+  - `azure-iot-device` i `azure-iot-device-mqtt` dla narzędzi symulatora urządzenia
 
 ## Zmienne środowiskowe
 
-Wymagane zmienne (przykłady):
+Wymagane zmienne:
 
-- `IOT_CONN_STRING` lub `IOT_HUB_SERVICE_CS` — connection string do IoT Hub (urządzenie lub service string w zależności od operacji). Przykład: `HostName=...;DeviceId=...;SharedAccessKey=...`.
+- `IOT_HUB_SERVICE_CS` — service connection string do Azure IoT Hub (do wywoływania Direct Methods na agencie Raspberry Pi).
+- `IOT_HUB_EVENT_HUB_CS` — connection string kompatybilny z Event Hub z IoT Hub (używany przez `TelemetryListener`).
 - `COSMOS_ENDPOINT` — endpoint Cosmos DB, np. `https://<account>.documents.azure.com:443/`
 - `COSMOS_KEY` — klucz główny Cosmos DB
-- `PRINTER_PORT` — opcjonalny port HTTP (domyślnie: `3050`)
+
+Opcjonalne zmienne:
+
+- `PRINTER_PORT` — port HTTP serwisu (domyślnie: `3050`)
+- `AUTH_SERVICE_URL` — adres Auth Service do weryfikacji tokenów JWT (domyślnie: `http://host.docker.internal:3001`)
+- `FRONTEND_URL` — adres bazowy frontendu używany w linkach w powiadomieniach e-mail (domyślnie: `http://localhost:5173`)
+- `EMAIL_USER` i `EMAIL_PASSWORD` — dane logowania SMTP do wysyłki powiadomień e-mail
+- `ADMIN_EMAIL` / `ADMIN_ALERT_EMAILS` — lista adresów e-mail administratorów (oddzielonych przecinkami) otrzymujących alerty
+- `ALERT_WEBHOOK_URL` — opcjonalny adres webhooka dla powiadomień o zatrzymaniu/błędach druku
 
 Uwaga:
 
@@ -255,10 +292,20 @@ Start w trybie developerskim (hot reload):
 npm run dev
 ```
 
-Endpointy:
+### Endpointy REST API
 
-- `GET /` — podstawowy health/status
-- `GET /printer/health` — zwraca `{ ok: true, time: "YYYYMMDD_HHMMSS" }`
+- `GET /` oraz `GET /printer/health` — zwraca `{ ok: true, time: "YYYYMMDD_HHMMSS" }`
+- `GET /printer/jobs` — lista zadań drukowania (parametry query: `status`, `limit`, `offset`)
+- `GET /printer/jobs/:jobId` — szczegóły konkretnego zadania (`requireAuth`)
+- `GET /printer/jobs/:jobId/progress` — bieżący postęp oraz diagnostyka zatrzymania druku (`isStalled`, `stallReason`, `stallDetails`)
+- `POST /printer/jobs/:jobId/confirm-ready` — potwierdzenie czystego stołu / gotowości drukarki i uruchomienie `startPrint` na urządzeniu (`requireAuth`, właściciel zadania lub admin)
+- `POST /printer/jobs/:jobId/cancel` — anulowanie zaplanowanego lub trwającego zadania (`requireAuth`, właściciel lub admin; wywołuje `cancelPrint` podczas druku)
+- `POST /printer/jobs/:jobId/retry` — ponowne dodanie zadania `failed` lub `cancelled` do kolejki jako `pending` (`requireAuth`)
+- `DELETE /printer/jobs/:jobId` — usunięcie zakończonego/anulowanego zadania (`requireAuth` + `requireAdmin`)
+- `GET /printer/status` — aktualny status drukarki (`printerState`, `isConnected`, `isConnecting`, `connectionState`, `lightOn`, `temperature`, `progress`) przez metodę `getStatus`
+- `POST /printer/light` — włączenie/wyłączenie/przełączenie lampki podglądu LED (GPIO) przez metodę `setLight` (`requireAuth`)
+- `POST /printer/connect` — ręczne wymuszenie połączenia szeregowego OctoPrint ↔ drukarka przez metodę `connectPrinter` (`requireAuth`)
+- `GET /printer/metrics` — zagregowane statystyki zadań dla dashboardu (`queued`, `printing`, `waitingForReady`, `delayed`, `completed`, `failed`, `cancelled`, `failed24h`, `total`)
 
 ## Budowanie i uruchomienie produkcyjne
 
@@ -304,16 +351,17 @@ docker compose up --build
 
 Jeśli repo zawiera wiele usług (np. `AddiPi-Printer-Service`, `AddiPi-Files-Service`, `AddiPi-Queue-Service`), plik `docker-compose.yml` na poziomie repozytorium orkiestruje wszystkie serwisy. Ścieżki w pliku compose są względne względem lokalizacji pliku — jeśli przeniesiesz plik, zaktualizuj `build.context`.
 
-## Harmonogram i obsługa dat
+## Harmonogram, potwierdzanie gotowości i monitoring zatrzymań
 
-- Harmonogram uruchamia się co minutę i wyszukuje zadania ze statusem `scheduled`, których `scheduledAt` jest mniejsze lub równe aktualnemu czasowi.
-- Usługa akceptuje `scheduledAt` w elastycznych formatach ISO, takich jak `2025-11-26T16:50` (bez sekund). Kod normalizuje i parsuje takie ciągi przed podjęciem decyzji o uruchomieniu zadania.
-- Wyświetlanie i logi używają formatu `%Y%m%d_%H%M%S` (np. `20251126_142530`).
+- Harmonogram uruchamia się co minutę i przenosi kolejne oczekujące zadanie (`pending` / `scheduled` z `scheduledAt <= teraz` lub natychmiastowe) do stanu `waiting_for_printer_ready`, jeśli żadne inne zadanie aktualnie się nie drukuje ani nie czeka na potwierdzenie.
+- Po potwierdzeniu gotowości drukarki przez właściciela zadania lub administratora (`POST /printer/jobs/:jobId/confirm-ready`) zadanie przechodzi w stan `printing`, a serwis wywołuje metodę `startPrint` na agencie Raspberry Pi.
+- W trakcie druku `printStallMonitor` cyklicznie weryfikuje świeżość telemetrii oraz żywy status urządzenia (`getStatus`), wykrywając m.in. brak filamentu, pauzę lub rozłączenie drukarki i powiadamiając użytkownika oraz administratorów.
+- Usługa akceptuje `scheduledAt` w elastycznych formatach ISO, takich jak `2025-11-26T16:50` (bez sekund).
 
 ## Integracja z Azure IoT Hub
 
-- Użyj `azure-iothub` do wywoływania metod bezpośrednich na urządzeniach (np. `startPrint`) oraz `azure-iot-device` dla klienta urządzenia.
-- Ze względu na różnice eksportów między CJS a ESM, kod wykrywa i stosuje `default` eksport jako fallback, gdy to konieczne.
+- Wykorzystuje `azure-iothub` (`ServiceClient.invokeDeviceMethod`) do wywoływania metod bezpośrednich na agencie Raspberry Pi: `startPrint`, `cancelPrint`, `getStatus`, `setLight` oraz `connectPrinter`.
+- Wykorzystuje `@azure/event-hubs` (`EventHubConsumerClient`) do odbierania zdarzeń telemetrycznych wysyłanych przez agenta.
 
 ## Logowanie, błędy i retry
 
