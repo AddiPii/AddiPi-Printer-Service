@@ -1,18 +1,14 @@
-import { Client as ServiceClient } from 'azure-iothub';
 import type { Container } from '@azure/cosmos';
 import { initCosmosContainer } from '../db/initCosmosContainer.js';
 import { CONFIG } from '../config/config.js';
 import type { StallDetails, StallReasonCode } from '../type.js';
 import { resolveAlertRecipients, sendPrintStallEmail } from './alertMailService.js';
+import { DEFAULT_DEVICE_ID, getPrinterStatusForMonitor } from './printerStatusCache.js';
 
 const MINUTE = 60 * 1000;
 export const STALL_THRESHOLD_MS = 15 * MINUTE;
 const TELEMETRY_SILENCE_MS = 5 * MINUTE;
-const DEFAULT_DEVICE_ID = 'raspberry-pi-mkt-01';
 
-const serviceClient: ServiceClient = ServiceClient.fromConnectionString(
-  CONFIG.IOT_HUB_SERVICE_CS
-);
 const jobsContainer: Container = initCosmosContainer(
   CONFIG.COSMOS_ENDPOINT,
   CONFIG.COSMOS_KEY
@@ -88,31 +84,7 @@ export function parseUtcTimestampMs(timestamp?: string): number | null {
 }
 
 async function fetchLiveDeviceStatus(deviceId: string): Promise<LivePrinterStatus | null> {
-  try {
-    const methodParams = {
-      methodName: 'getStatus',
-      payload: {},
-      responseTimeoutInSeconds: 20,
-    };
-
-    const result = (await serviceClient.invokeDeviceMethod(deviceId, methodParams)) as any;
-    const methodResult = result?.result;
-
-    if (methodResult && methodResult.status === 200) {
-      const payload =
-        typeof methodResult.payload === 'string'
-          ? JSON.parse(methodResult.payload)
-          : methodResult.payload;
-      return payload as LivePrinterStatus;
-    }
-    return null;
-  } catch (error) {
-    console.warn(
-      `[StallMonitor] getStatus failed for ${deviceId}:`,
-      error instanceof Error ? error.message : error
-    );
-    return null;
-  }
+  return getPrinterStatusForMonitor(deviceId);
 }
 
 function classifyStallReason(
