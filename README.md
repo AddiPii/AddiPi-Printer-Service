@@ -42,6 +42,7 @@ This README provides a comprehensive overview of the project, including architec
   - `services/printerReadinessMonitor.ts` — sends readiness reminders (`60m`, `3h`, `12h`) and marks unconfirmed jobs as `delayed` / auto-cancelled.
   - `services/telemetryListener.ts` — listens to IoT Hub D2C telemetry (`print_started`, `print_progress`, `print_completed`, `print_failed`, `print_cancelled`), updates job progress in Cosmos DB, and dispatches completion/failure emails.
   - `services/printStallMonitor.ts` — detects stalled active prints (e.g. filament runout / cooled nozzle with heated bed, paused state in OctoPrint, offline/error printer state, unreachable agent, or >15 minutes without progress change) and triggers alerts.
+  - `services/printerStatusCache.ts` — on-demand in-memory printer status cache that starts background IoT Hub `getStatus` polling only when active browser viewers are connected, automatically sleeps after viewer inactivity, deduplicates concurrent requests, and updates instantly on user actions and incoming D2C telemetry.
   - `services/alertMailService.ts` — sends localized (PL/EN) email notifications and webhook payloads.
 - Cosmos DB client: `@azure/cosmos` (database `addipi`, container `jobs` by default).
 - IoT communication:
@@ -66,6 +67,9 @@ Optional variables:
 - `EMAIL_USER` & `EMAIL_PASSWORD` — SMTP credentials for sending print readiness, stall, completion, and failure emails
 - `ADMIN_EMAIL` / `ADMIN_ALERT_EMAILS` — comma-separated list of administrator email addresses receiving operational alerts
 - `ALERT_WEBHOOK_URL` — optional webhook URL for stall and error notifications
+- `STATUS_POLL_INTERVAL_MS` — background IoT Hub `getStatus` polling interval while viewers are active (default: `15000`)
+- `STATUS_IDLE_TIMEOUT_MS` — viewer inactivity timeout before background IoT Hub polling pauses (default: `30000`)
+- `STATUS_ERROR_COOLDOWN_MS` — cooldown duration for cached device/IoT Hub errors (default: `15000`)
 
 Notes:
 
@@ -246,6 +250,7 @@ Poniższy README zawiera kompleksowy przegląd projektu, w tym architekturę, zm
   - `services/printerReadinessMonitor.ts` — wysyła przypomnienia o potwierdzeniu gotowości (`60m`, `3h`, `12h`) oraz oznacza niepotwierdzone zadania jako `delayed` lub automatycznie je anuluje.
   - `services/telemetryListener.ts` — nasłuchuje telemetrii z IoT Hub (`print_started`, `print_progress`, `print_completed`, `print_failed`, `print_cancelled`), aktualizuje postęp w Cosmos DB oraz wysyła maile o zakończeniu lub błędzie druku.
   - `services/printStallMonitor.ts` — wykrywa zatrzymanie postępu aktywnego wydruku (np. koniec filamentu / wychłodzona dysza przy gorącym stole, pauza w OctoPrincie, utrata połączenia z drukarką, brak odpowiedzi agenta lub >15 min bez zmiany postępu) i wysyła alerty.
+  - `services/printerStatusCache.ts` — pamięć podręczna (On-Demand RAM Cache) statusu drukarki, która uruchamia cykliczne odpytywanie `getStatus` w IoT Hub wyłącznie wtedy, gdy aktywne przeglądarki odpytują backend, automatycznie usypia po zamknięciu kart, deduplikuje równoległe zapytania i natychmiast aktualizuje stan po akcjach użytkownika oraz przychodzącej telemetrii D2C.
   - `services/alertMailService.ts` — wysyła dwujęzyczne (PL/EN) powiadomienia e-mail oraz wywołania webhook.
 - Klient Cosmos DB: `@azure/cosmos` (domyślnie baza `addipi`, kontener `jobs`).
 - Komunikacja IoT:
@@ -270,6 +275,9 @@ Opcjonalne zmienne:
 - `EMAIL_USER` i `EMAIL_PASSWORD` — dane logowania SMTP do wysyłki powiadomień e-mail
 - `ADMIN_EMAIL` / `ADMIN_ALERT_EMAILS` — lista adresów e-mail administratorów (oddzielonych przecinkami) otrzymujących alerty
 - `ALERT_WEBHOOK_URL` — opcjonalny adres webhooka dla powiadomień o zatrzymaniu/błędach druku
+- `STATUS_POLL_INTERVAL_MS` — interwał odświeżania `getStatus` w IoT Hub podczas obecności aktywnych widzów (domyślnie: `15000`)
+- `STATUS_IDLE_TIMEOUT_MS` — czas bez zapytań z przeglądarek, po którym odpytywanie IoT Hub zostaje uśpione (domyślnie: `30000`)
+- `STATUS_ERROR_COOLDOWN_MS` — czas ważności zapamiętanego błędu komunikacji z urządzeniem/IoT Hub (domyślnie: `15000`)
 
 Uwaga:
 
