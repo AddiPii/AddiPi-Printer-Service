@@ -10,6 +10,7 @@ import { TelemetryListener } from './services/telemetryListener.js';
 import { printerRouter } from './routes/printerRoutes.js';
 import { monitorPrinterReadiness } from './services/printerReadinessMonitor.js';
 import { monitorStalledPrints } from './services/printStallMonitor.js';
+import { stopAllStatusPolling } from './services/printerStatusCache.js';
 
 
 const PORT: number = CONFIG.PORT
@@ -75,6 +76,7 @@ app.listen(PORT, (): void => {
 
 process.on('SIGTERM', async() => {
   console.log('SIGTERM received, shutting down...')
+  stopAllStatusPolling()
   await telemetryListener.stop()
   process.exit(0)
 })
@@ -82,6 +84,7 @@ process.on('SIGTERM', async() => {
 
 process.on('SIGINT', async () => {
   console.log('SIGINT received, shutting down...')
+  stopAllStatusPolling()
   await telemetryListener.stop()
   process.exit(0)
 })
