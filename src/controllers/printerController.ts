@@ -3,6 +3,11 @@ import { Client as ServiceClient } from 'azure-iothub';
 import type { Container } from '@azure/cosmos';
 import { initCosmosContainer } from '../db/initCosmosContainer.js';
 import { CONFIG } from '../config/config.js';
+import {
+    DEFAULT_DEVICE_ID,
+    getPrinterStatusForViewer,
+    patchCachedPrinterStatus
+} from '../services/printerStatusCache.js';
 
 interface AuthenticatedRequest extends Request {
     user?: {
@@ -112,8 +117,14 @@ export async function cancelJob(req: Request, res: Response): Promise<void> {
                     responseTimeoutInSeconds: 60
                 }
 
-                const deviceId = job.deviceId || 'raspberry-pi-mkt-01'
+                const deviceId = job.deviceId || DEFAULT_DEVICE_ID
                 await serviceClient.invokeDeviceMethod(deviceId, methodParams)
+                patchCachedPrinterStatus(deviceId, {
+                    isPrinting: false,
+                    printerState: 'Operational',
+                    currentJobId: null,
+                    currentFileId: null,
+                })
 
                 console.log(`Cancel command sent to device ${deviceId} for job ${jobId}`)
             } catch (iotError) {
@@ -198,8 +209,17 @@ export async function confirmPrinterReady(req: AuthenticatedRequest, res: Respon
                 responseTimeoutInSeconds: 60
             }
 
-            const deviceId = job.deviceId || 'raspberry-pi-mkt-01'
+            const deviceId = job.deviceId || DEFAULT_DEVICE_ID
             await serviceClient.invokeDeviceMethod(deviceId, methodParams)
+            patchCachedPrinterStatus(deviceId, {
+                isPrinting: true,
+                isConnected: true,
+                isConnecting: false,
+                printerState: 'Printing',
+                currentJobId: jobId,
+                currentFileId: job.fileId,
+                progress: 0,
+            })
         } catch (iotError) {
             console.error('Error sending start command after readiness confirmation:', iotError)
 
@@ -231,56 +251,11 @@ export async function confirmPrinterReady(req: AuthenticatedRequest, res: Respon
     }
 }
 
-// GET /printer/status - Aktualny status drukarki
+// GET /printer/status - Aktualny status drukarki (On-Demand Cache + Background Polling)
 export async function getPrinterStatus(req: Request, res: Response): Promise<void> {
-    try {
-        const deviceId = (req.query.deviceId as string) || 'raspberry-pi-mkt-01'
-
-        const methodParams = {
-            methodName: 'getStatus',
-            payload: {},
-            responseTimeoutInSeconds: 60
-        }
-
-        console.log('Wywoluje metode getStatus dla:', deviceId)
-
-        const result = await serviceClient.invokeDeviceMethod(deviceId, methodParams) as any
-        const methodResult = result.result
-
-        if (methodResult && methodResult.status === 200) {
-            const payload = typeof methodResult.payload === 'string'
-                ? JSON.parse(methodResult.payload)
-                : methodResult.payload
-
-            res.json({
-                deviceId,
-                ...payload
-            })
-        } else {
-            res.status(503).json({
-                error: 'Device not responding',
-                deviceId,
-                methodResult: methodResult
-            })
-        }
-    } catch (error) {
-        console.error('Exception during getStatus:', error)
-        const errorMessage = error instanceof Error ? error.message : String(error)
-
-        if (errorMessage.includes('504') || errorMessage.includes('Timed out')) {
-            res.status(504).json({
-                error: 'Device timeout',
-                message: 'Device is not responding in time.',
-                deviceId: (req.query.deviceId as string) || 'raspberry-pi-mkt-01'
-            })
-        } else {
-            res.status(503).json({
-                error: 'Failed to get printer status',
-                message: errorMessage,
-                deviceId: (req.query.deviceId as string) || 'raspberry-pi-mkt-01'
-            })
-        }
-    }
+    const deviceId = (req.query.deviceId as string) || DEFAULT_DEVICE_ID
+    const outcome = await getPrinterStatusForViewer(deviceId)
+    res.status(outcome.httpStatus).json(outcome.body)
 }
 
 // POST /printer/light - Wlacz/wylacz/przelacz lampke drukarki
@@ -290,7 +265,7 @@ export async function setPrinterLight(req: Request, res: Response): Promise<void
         const deviceId =
             (body.deviceId as string) ||
             (req.query.deviceId as string) ||
-            'raspberry-pi-mkt-01'
+            DEFAULT_DEVICE_ID
 
         const methodPayload: Record<string, unknown> = {}
         if (typeof body.enabled === 'boolean') {
@@ -316,6 +291,10 @@ export async function setPrinterLight(req: Request, res: Response): Promise<void
             const payload = typeof methodResult.payload === 'string'
                 ? JSON.parse(methodResult.payload)
                 : methodResult.payload
+
+            if (typeof payload?.lightOn === 'boolean') {
+                patchCachedPrinterStatus(deviceId, { lightOn: payload.lightOn })
+            }
 
             res.json({
                 deviceId,
@@ -353,7 +332,7 @@ export async function connectPrinter(req: Request, res: Response): Promise<void>
         const deviceId =
             (body.deviceId as string) ||
             (req.query.deviceId as string) ||
-            'raspberry-pi-mkt-01'
+            DEFAULT_DEVICE_ID
 
         const methodParams = {
             methodName: 'connectPrinter',
@@ -370,6 +349,13 @@ export async function connectPrinter(req: Request, res: Response): Promise<void>
             const payload = typeof methodResult.payload === 'string'
                 ? JSON.parse(methodResult.payload)
                 : methodResult.payload
+
+            patchCachedPrinterStatus(deviceId, {
+                isConnected: Boolean(payload?.isConnected),
+                isConnecting: Boolean(payload?.isConnecting),
+                ...(payload?.connectionState ? { connectionState: payload.connectionState } : {}),
+                ...(payload?.printerState ? { printerState: payload.printerState } : {}),
+            })
 
             res.json({
                 deviceId,
