@@ -4,6 +4,11 @@ import { initCosmosContainer } from "../db/initCosmosContainer.js";
 import { CONFIG } from "../config/config.js";
 import type { TelemetryMessage } from "../type.js";
 import { sendPrintCompletedEmail, sendPrintFailedEmail } from "./alertMailService.js";
+import {
+    clearPrinterStatusError,
+    DEFAULT_DEVICE_ID,
+    patchCachedPrinterStatus
+} from "./printerStatusCache.js";
 
 
 export class TelemetryListener {
@@ -61,37 +66,76 @@ export class TelemetryListener {
         message: TelemetryMessage
     ): Promise<void> {
         try {
+            const deviceId = message.deviceId || DEFAULT_DEVICE_ID
             console.log(
-                `Received telemetry: ${message.event} from ${message.deviceId}`
+                `Received telemetry: ${message.event} from ${deviceId}`
             )
 
             switch (message.event) {
                 case 'print_started':
+                    patchCachedPrinterStatus(deviceId, {
+                        isPrinting: true,
+                        isConnected: true,
+                        isConnecting: false,
+                        printerState: 'Printing',
+                        currentJobId: message.jobId ?? null,
+                        currentFileId: message.fileId ?? null,
+                        progress: 0,
+                    })
                     await this.handlePrintStarted(message)
                     break
                 
                 case 'print_progress':
+                    patchCachedPrinterStatus(deviceId, {
+                        isPrinting: true,
+                        isConnected: true,
+                        isConnecting: false,
+                        printerState: message.state || 'Printing',
+                        ...(message.jobId ? { currentJobId: message.jobId } : {}),
+                        ...(message.fileId ? { currentFileId: message.fileId } : {}),
+                        ...(typeof message.progress === 'number' ? { progress: message.progress } : {}),
+                    })
                     await this.handlePrintProgress(message)
                     break
                 
                 case 'print_completed':
+                    patchCachedPrinterStatus(deviceId, {
+                        isPrinting: false,
+                        isConnected: true,
+                        printerState: 'Operational',
+                        currentJobId: null,
+                        currentFileId: null,
+                        progress: 100,
+                    })
                     await this.handlePrintCompleted(message)
                     break
 
                 case 'print_failed':
+                    patchCachedPrinterStatus(deviceId, {
+                        isPrinting: false,
+                        currentJobId: null,
+                        currentFileId: null,
+                    })
                     await this.handlePrintFailed(message)
                     break
 
                 case 'print_cancelled':
+                    patchCachedPrinterStatus(deviceId, {
+                        isPrinting: false,
+                        printerState: 'Operational',
+                        currentJobId: null,
+                        currentFileId: null,
+                    })
                     await this.handlePrintCancelled(message)
                     break
 
                 case 'agent_started':
-                    console.log(`✓ Agent ${message.deviceId} started`)
+                    clearPrinterStatusError(deviceId)
+                    console.log(`✓ Agent ${deviceId} started`)
                     break
 
                 case 'agent_stopped':
-                    console.log(`⚠ Agent ${message.deviceId} stopped`)
+                    console.log(`⚠ Agent ${deviceId} stopped`)
                     break
 
                 default:
