@@ -4,6 +4,9 @@ import { CONFIG } from '../config/config.js';
 import type { StallDetails, StallReasonCode } from '../type.js';
 import { resolveAlertRecipients, sendPrintStallEmail } from './alertMailService.js';
 import { DEFAULT_DEVICE_ID, getPrinterStatusForMonitor } from './printerStatusCache.js';
+import { parseUtcTimestampMs } from '../helpers/normalizeUtcIso.js';
+
+export { parseUtcTimestampMs };
 
 const MINUTE = 60 * 1000;
 export const STALL_THRESHOLD_MS = 15 * MINUTE;
@@ -72,16 +75,6 @@ export const STALL_MESSAGES: Record<StallReasonCode, { pl: string; en: string }>
     en: 'Print progress has not changed for over 15 minutes despite active printing state. Check the camera feed or printer.',
   },
 };
-
-export function parseUtcTimestampMs(timestamp?: string): number | null {
-  if (!timestamp) return null;
-  let normalized = timestamp.trim();
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(normalized)) {
-    normalized += 'Z';
-  }
-  const ms = Date.parse(normalized);
-  return Number.isNaN(ms) ? null : ms;
-}
 
 async function fetchLiveDeviceStatus(deviceId: string): Promise<LivePrinterStatus | null> {
   return getPrinterStatusForMonitor(deviceId);
