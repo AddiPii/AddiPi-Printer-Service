@@ -1,5 +1,6 @@
 import { Client as ServiceClient } from 'azure-iothub';
 import { CONFIG } from '../config/config.js';
+import { normalizeUtcIso } from '../helpers/normalizeUtcIso.js';
 
 export const DEFAULT_DEVICE_ID = 'raspberry-pi-mkt-01';
 
@@ -10,7 +11,7 @@ const IDLE_TIMEOUT_MS = Number(process.env.STATUS_IDLE_TIMEOUT_MS || 30_000);
 // Cooldown błędu (chroni przed bombardowaniem IoT Hub, gdy RPi jest offline lub limit przekroczony)
 const ERROR_COOLDOWN_MS = Number(process.env.STATUS_ERROR_COOLDOWN_MS || 15_000);
 
-const serviceClient: ServiceClient = ServiceClient.fromConnectionString(
+export const serviceClient: ServiceClient = ServiceClient.fromConnectionString(
     CONFIG.IOT_HUB_SERVICE_CS
 );
 
@@ -104,6 +105,7 @@ async function fetchStatusFromIoTHub(
                 const payload: CachedPrinterStatusPayload = {
                     deviceId,
                     ...parsed,
+                    ...(parsed?.timestamp ? { timestamp: normalizeUtcIso(parsed.timestamp) } : {}),
                 };
 
                 entry.data = payload;
