@@ -1,13 +1,15 @@
 import type { Request, Response } from 'express';
-import { Client as ServiceClient } from 'azure-iothub';
 import type { Container } from '@azure/cosmos';
 import { initCosmosContainer } from '../db/initCosmosContainer.js';
 import { CONFIG } from '../config/config.js';
 import {
     DEFAULT_DEVICE_ID,
     getPrinterStatusForViewer,
-    patchCachedPrinterStatus
+    patchCachedPrinterStatus,
+    serviceClient
 } from '../services/printerStatusCache.js';
+import { getMetricsCached, invalidateMetricsCache } from '../services/metricsCache.js';
+import { normalizeUtcIso } from '../helpers/normalizeUtcIso.js';
 
 interface AuthenticatedRequest extends Request {
     user?: {
@@ -29,10 +31,6 @@ function canManageJob(job: any, user?: AuthenticatedRequest['user']): boolean {
 const container: Container = initCosmosContainer(
     CONFIG.COSMOS_ENDPOINT,
     CONFIG.COSMOS_KEY
-)
-
-const serviceClient: ServiceClient = ServiceClient.fromConnectionString(
-    CONFIG.IOT_HUB_SERVICE_CS
 )
 
 // GET /printer/jobs - Lista wszystkich jobow
@@ -140,6 +138,7 @@ export async function cancelJob(req: Request, res: Response): Promise<void> {
         job.stallDetails = undefined
 
         await container.item(jobId, jobId).replace(job)
+        invalidateMetricsCache()
 
         console.log(`Job ${jobId} cancelled`)
         res.json({
@@ -201,6 +200,7 @@ export async function confirmPrinterReady(req: AuthenticatedRequest, res: Respon
         job.startCommandError = undefined
 
         await container.item(jobId, jobId).replace(job)
+        invalidateMetricsCache()
 
         try {
             const methodParams = {
@@ -231,6 +231,7 @@ export async function confirmPrinterReady(req: AuthenticatedRequest, res: Respon
             job.startCommandFailedAt = now
             job.startCommandError = iotError instanceof Error ? iotError.message : String(iotError)
             await container.item(jobId, jobId).replace(job)
+            invalidateMetricsCache()
 
             res.status(503).json({
                 error: `Printer did not accept start command. Job reverted to ${previousState.status}.`,
@@ -359,7 +360,8 @@ export async function connectPrinter(req: Request, res: Response): Promise<void>
 
             res.json({
                 deviceId,
-                ...payload
+                ...payload,
+                ...(payload?.timestamp ? { timestamp: normalizeUtcIso(payload.timestamp) } : {}),
             })
         } else {
             res.status(503).json({
@@ -389,38 +391,8 @@ export async function connectPrinter(req: Request, res: Response): Promise<void>
 // GET /printer/metrics - Metryki dla dashboardu
 export async function getMetrics(req: Request, res: Response): Promise<void> {
     try {
-        const queries = {
-            queued: `SELECT VALUE COUNT(1) FROM c WHERE c.status IN ('scheduled', 'pending', 'waiting_for_printer_ready', 'delayed')`,
-            printing: `SELECT VALUE COUNT(1) FROM c WHERE c.status = 'printing'`,
-            waitingForReady: `SELECT VALUE COUNT(1) FROM c WHERE c.status = 'waiting_for_printer_ready'`,
-            delayed: `SELECT VALUE COUNT(1) FROM c WHERE c.status = 'delayed'`,
-            completed: `SELECT VALUE COUNT(1) FROM c WHERE c.status = 'completed'`,
-            failed: `SELECT VALUE COUNT(1) FROM c WHERE c.status = 'failed'`,
-            cancelled: `SELECT VALUE COUNT(1) FROM c WHERE c.status = 'cancelled'`,
-            failed24h: `
-                SELECT VALUE COUNT(1) FROM c
-                WHERE c.status = 'failed'
-                AND c.failedAt >= DateTimeAdd('hh', -24, GetCurrentDateTime())
-            `
-        }
-
-        const metrics: Record<string, number> = {}
-
-        for (const [key, query] of Object.entries(queries)) {
-            const { resources } = await container.items.query(query).fetchAll()
-            metrics[key] = resources[0] || 0
-        }
-
-        const totalQuery = `SELECT VALUE COUNT(1) FROM c`
-        const { resources: totalResources } = await container.items
-            .query(totalQuery)
-            .fetchAll()
-        metrics.total = totalResources[0] || 0
-
-        res.json({
-            metrics,
-            timestamp: new Date().toISOString()
-        })
+        const result = await getMetricsCached(container)
+        res.json(result)
     } catch (error) {
         console.error('Error fetching metrics:', error)
         res.status(500).json({ error: 'Failed to fetch metrics' })
@@ -514,6 +486,7 @@ export async function retryJob(req: Request, res: Response): Promise<void> {
         job.progress = 0
 
         await container.item(jobId, jobId).replace(job)
+        invalidateMetricsCache()
 
         console.log(`Job ${jobId} reset to pending for retry`)
         res.json({
@@ -550,6 +523,7 @@ export async function deleteJob(req: Request, res: Response): Promise<void> {
         }
 
         await container.item(jobId, jobId).delete()
+        invalidateMetricsCache()
 
         console.log(`Job ${jobId} deleted`)
         res.json({
