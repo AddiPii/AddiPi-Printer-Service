@@ -9,6 +9,8 @@ import {
     DEFAULT_DEVICE_ID,
     patchCachedPrinterStatus
 } from "./printerStatusCache.js";
+import { invalidateMetricsCache } from "./metricsCache.js";
+import { normalizeUtcIso } from "../helpers/normalizeUtcIso.js";
 
 
 export class TelemetryListener {
@@ -159,7 +161,7 @@ export class TelemetryListener {
             if(job) {
                 const nowIso = new Date().toISOString()
                 job.status = 'printing'
-                job.startedAt = message.timestamp
+                job.startedAt = normalizeUtcIso(message.timestamp, nowIso)
                 job.deviceId = message.deviceId
                 job.lastTelemetryAt = nowIso
                 job.lastProgressChangedAt = nowIso
@@ -172,6 +174,7 @@ export class TelemetryListener {
                 await this.container
                     .item(message.jobId, message.jobId)
                     .replace(job)
+                invalidateMetricsCache()
                 
                 console.log(`Job ${message.jobId} status updated to printing`)
             }
@@ -199,7 +202,7 @@ export class TelemetryListener {
                 job.progress = nextProgress
                 job.printTime = message.printTime || 0
                 job.printTimeLeft = message.printTimeLeft || 0
-                job.lastUpdatedAt = message.timestamp || nowIso
+                job.lastUpdatedAt = normalizeUtcIso(message.timestamp, nowIso)
                 job.lastTelemetryAt = nowIso
 
                 if (progressChanged || !job.lastProgressChangedAt) {
@@ -243,7 +246,7 @@ export class TelemetryListener {
                 const nowIso = new Date().toISOString()
 
                 job.status = 'completed'
-                job.completedAt = message.timestamp || nowIso
+                job.completedAt = normalizeUtcIso(message.timestamp, nowIso)
                 job.printDuration = message.printDuration || 0
                 job.progress = 100
                 job.isStalled = false
@@ -257,6 +260,7 @@ export class TelemetryListener {
                 await this.container
                     .item(message.jobId, message.jobId)
                     .replace(job)
+                invalidateMetricsCache()
 
                 console.log(`Job ${message.jobId} completed successfully`)
 
@@ -295,7 +299,7 @@ export class TelemetryListener {
                 const lastProgress = typeof job.progress === 'number' ? job.progress : 0
 
                 job.status = 'failed'
-                job.failedAt = message.timestamp || nowIso
+                job.failedAt = normalizeUtcIso(message.timestamp, nowIso)
                 job.failureReason = message.reason || 'Unknown error'
                 job.isStalled = false
                 job.stalledAt = undefined
@@ -308,6 +312,7 @@ export class TelemetryListener {
                 await this.container
                     .item(message.jobId, message.jobId)
                     .replace(job)
+                invalidateMetricsCache()
 
                 console.log(`Job ${message.jobId} failed: ${message.reason}`)
 
@@ -343,7 +348,7 @@ export class TelemetryListener {
 
             if (job) {
                 job.status = 'cancelled'
-                job.cancelledAt = message.timestamp
+                job.cancelledAt = normalizeUtcIso(message.timestamp)
                 job.isStalled = false
                 job.stalledAt = undefined
                 job.stallReason = undefined
@@ -352,6 +357,7 @@ export class TelemetryListener {
                 await this.container
                     .item(message.jobId, message.jobId)
                     .replace(job)
+                invalidateMetricsCache()
 
                 console.log(`⚠ Job ${message.jobId} cancelled`)
             }
