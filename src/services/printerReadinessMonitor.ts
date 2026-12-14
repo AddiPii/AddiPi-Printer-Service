@@ -2,10 +2,13 @@ import type { Container } from '@azure/cosmos';
 import { initCosmosContainer } from '../db/initCosmosContainer.js';
 import { CONFIG } from '../config/config.js';
 import getLocalISO from '../helpers/getLocalISO.js';
+import { invalidateMetricsCache } from './metricsCache.js';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const READINESS_STATUS_FILTER = "(c.status = 'waiting_for_printer_ready' OR c.status = 'delayed')";
+
+const container: Container = initCosmosContainer(CONFIG.COSMOS_ENDPOINT, CONFIG.COSMOS_KEY);
 
 type ReadyJob = {
   id: string;
@@ -70,8 +73,6 @@ async function notifyReadinessEvent(job: ReadyJob, stage: string, message: strin
 }
 
 export async function monitorPrinterReadiness(): Promise<void> {
-  const container: Container = initCosmosContainer(CONFIG.COSMOS_ENDPOINT, CONFIG.COSMOS_KEY);
-
   if (!container) {
     console.error('[ReadinessMonitor] Cosmos DB container not initialized.');
     return;
@@ -93,6 +94,7 @@ export async function monitorPrinterReadiness(): Promise<void> {
           delayedReason: 'Auto-cancelled after 48h without readiness confirmation.',
         };
         await container.item(job.id, job.id).replace(updatedJob);
+        invalidateMetricsCache();
         await notifyReadinessEvent(job, '48h-cancelled', 'Job auto-cancelled after 48 hours without confirmation.');
       },
     },
@@ -109,6 +111,7 @@ export async function monitorPrinterReadiness(): Promise<void> {
           delayedReason: 'No readiness confirmation after 12h.',
         };
         await container.item(job.id, job.id).replace(updatedJob);
+        invalidateMetricsCache();
         await notifyReadinessEvent(job, '12h-delayed', 'Job delayed after 12 hours without confirmation.');
       },
     },
@@ -136,15 +139,21 @@ export async function monitorPrinterReadiness(): Promise<void> {
     },
   ];
 
-  for (const stage of readinessStages) {
-    const { resources: jobs } = await container.items.query(stage.query).fetchAll() as { resources: ReadyJob[] };
+  try {
+    for (const stage of readinessStages) {
+      const { resources: jobs } = (await container.items.query(stage.query).fetchAll()) as {
+        resources: ReadyJob[];
+      };
 
-    if (!jobs.length) {
-      continue;
-    }
+      if (!jobs.length) {
+        continue;
+      }
 
-    for (const job of jobs) {
-      await stage.handle(job);
+      for (const job of jobs) {
+        await stage.handle(job);
+      }
     }
+  } catch (error) {
+    console.error('[ReadinessMonitor] Error checking printer readiness:', error);
   }
 }
