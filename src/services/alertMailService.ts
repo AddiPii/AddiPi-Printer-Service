@@ -1,13 +1,15 @@
 import nodemailer, { type Transporter } from 'nodemailer';
-import { CosmosClient, type Container } from '@azure/cosmos';
+import type { Container } from '@azure/cosmos';
 import { CONFIG } from '../config/config.js';
+import { initCosmosContainer } from '../db/initCosmosContainer.js';
 import type { StallDetails, StallReasonCode } from '../type.js';
+import { formatWarsawDateTime } from '../helpers/normalizeUtcIso.js';
 
-const cosmosClient = new CosmosClient({
-  endpoint: CONFIG.COSMOS_ENDPOINT,
-  key: CONFIG.COSMOS_KEY,
-});
-const usersContainer: Container = cosmosClient.database('addipi').container('users');
+const usersContainer: Container = initCosmosContainer(
+  CONFIG.COSMOS_ENDPOINT,
+  CONFIG.COSMOS_KEY,
+  'users'
+);
 
 let cachedTransporter: Transporter | null = null;
 
@@ -34,28 +36,6 @@ const escapeHtml = (value: string): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-
-function normalizeUtcTimestamp(timestamp?: string): Date {
-  if (!timestamp) return new Date();
-  let normalized = timestamp.trim();
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(normalized)) {
-    normalized += 'Z';
-  }
-  const parsed = new Date(normalized);
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-}
-
-function formatWarsawDateTime(timestamp: string | undefined, locale: 'pl-PL' | 'en-US'): string {
-  const date = normalizeUtcTimestamp(timestamp);
-  return date.toLocaleString(locale, {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'Europe/Warsaw',
-  });
-}
 
 function formatDurationHuman(seconds?: number): string {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
