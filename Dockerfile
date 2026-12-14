@@ -16,6 +16,7 @@ RUN npm run build
 FROM node:20-slim AS runner
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
+ENV NODE_OPTIONS="--max-old-space-size=256"
 
 # Install only production dependencies
 COPY package.json package-lock.json ./
@@ -25,5 +26,8 @@ RUN npm ci --omit=dev
 COPY --from=builder /usr/src/app/dist ./dist
 
 EXPOSE 3050
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PRINTER_PORT || 3050) + '/printer/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["node", "dist/index.js"]
