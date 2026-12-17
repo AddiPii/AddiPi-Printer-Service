@@ -10,6 +10,7 @@ import {
 } from '../services/printerStatusCache.js';
 import { getMetricsCached, invalidateMetricsCache } from '../services/metricsCache.js';
 import { normalizeUtcIso } from '../helpers/normalizeUtcIso.js';
+import { buildGetAllJobsQuery, QueryValidationError } from '../helpers/jobQueryBuilder.js';
 
 interface AuthenticatedRequest extends Request {
     user?: {
@@ -36,23 +37,25 @@ const container: Container = initCosmosContainer(
 // GET /printer/jobs - Lista wszystkich jobow
 export async function getAllJobs(req: Request, res: Response): Promise<void> {
     try {
-        const { status, limit = 50, offset = 0 } = req.query
+        const { querySpec, limit, offset } = buildGetAllJobsQuery({
+            status: req.query.status,
+            limit: req.query.limit,
+            offset: req.query.offset,
+        })
 
-        let query = 'SELECT * FROM c'
-        if (status) {
-            query += ` WHERE c.status = "${status}"`
-        }
-        query += ` ORDER BY c._ts DESC OFFSET ${offset} LIMIT ${limit}`
-
-        const { resources: jobs } = await container.items.query(query).fetchAll()
+        const { resources: jobs } = await container.items.query(querySpec).fetchAll()
 
         res.json({
             jobs,
             count: jobs.length,
-            limit: Number(limit),
-            offset: Number(offset)
+            limit,
+            offset,
         })
     } catch (error) {
+        if (error instanceof QueryValidationError) {
+            res.status(400).json({ error: error.message })
+            return
+        }
         console.error('Error fetching jobs:', error)
         res.status(500).json({ error: 'Failed to fetch jobs' })
     }
