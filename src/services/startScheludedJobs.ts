@@ -1,4 +1,4 @@
-import type { Container } from "@azure/cosmos";
+import type { Container, SqlQuerySpec } from "@azure/cosmos";
 import { CONFIG } from "../config/config.js";
 import { initCosmosContainer } from "../db/initCosmosContainer.js";
 import getLocalISO from "../helpers/getLocalISO.js";
@@ -32,12 +32,15 @@ export async function startScheduledJobs(): Promise<void> {
         }
 
         const nowDate: string = getLocalISO();
-        const query: string = `
-            SELECT TOP 1 * FROM c 
-            WHERE (c.status = 'scheduled' OR c.status = 'pending')
-            AND (c.scheduledAt <= "${nowDate}" OR IS_NULL(c.scheduledAt) OR NOT IS_DEFINED(c.scheduledAt))
-            ORDER BY c.scheduledAt ASC
-        `;
+        const query: SqlQuerySpec = {
+            query: `
+                SELECT TOP 1 * FROM c 
+                WHERE (c.status = 'scheduled' OR c.status = 'pending')
+                AND (c.scheduledAt <= @nowDate OR IS_NULL(c.scheduledAt) OR NOT IS_DEFINED(c.scheduledAt))
+                ORDER BY c.scheduledAt ASC
+            `,
+            parameters: [{ name: '@nowDate', value: nowDate }],
+        };
         const { resources: jobs }: { resources: Array<{ id: string; status: string; scheduledAt: string; fileId: string; waitingStartedAt?: string }> } =
             await container.items.query(query).fetchAll();
 
