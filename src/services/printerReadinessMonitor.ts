@@ -1,4 +1,4 @@
-import type { Container } from '@azure/cosmos';
+import type { Container, SqlQuerySpec } from '@azure/cosmos';
 import { initCosmosContainer } from '../db/initCosmosContainer.js';
 import { CONFIG } from '../config/config.js';
 import getLocalISO from '../helpers/getLocalISO.js';
@@ -22,15 +22,35 @@ type ReadyJob = {
   autoCancelledAt?: string;
 };
 
-function buildReadinessQuery(cutoffIso: string, fieldName: keyof ReadyJob): string {
-  return `
-    SELECT * FROM c
-    WHERE ${READINESS_STATUS_FILTER}
-      AND IS_DEFINED(c.waitingStartedAt)
-      AND c.waitingStartedAt <= "${cutoffIso}"
-      AND (NOT IS_DEFINED(c.${fieldName}) OR IS_NULL(c.${fieldName}))
-    ORDER BY c.waitingStartedAt ASC
-  `;
+type ReadinessStageField =
+  | 'autoCancelledAt'
+  | 'reminder12hSentAt'
+  | 'reminder3hSentAt'
+  | 'reminder60SentAt';
+
+const ALLOWED_READINESS_FIELDS = new Set<ReadinessStageField>([
+  'autoCancelledAt',
+  'reminder12hSentAt',
+  'reminder3hSentAt',
+  'reminder60SentAt',
+]);
+
+function buildReadinessQuery(cutoffIso: string, fieldName: ReadinessStageField): SqlQuerySpec {
+  if (!ALLOWED_READINESS_FIELDS.has(fieldName)) {
+    throw new Error(`Unsupported readiness field: ${fieldName}`);
+  }
+
+  return {
+    query: `
+      SELECT * FROM c
+      WHERE ${READINESS_STATUS_FILTER}
+        AND IS_DEFINED(c.waitingStartedAt)
+        AND c.waitingStartedAt <= @cutoffIso
+        AND (NOT IS_DEFINED(c.${fieldName}) OR IS_NULL(c.${fieldName}))
+      ORDER BY c.waitingStartedAt ASC
+    `,
+    parameters: [{ name: '@cutoffIso', value: cutoffIso }],
+  };
 }
 
 function getAdminRecipients(): string[] {
