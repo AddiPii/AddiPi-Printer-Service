@@ -83,7 +83,7 @@ async function fetchStatusFromIoTHub(
     entry: DeviceCacheEntry,
     source: StatusFetchSource = 'viewer'
 ): Promise<StatusFetchOutcome> {
-    if (entry.inFlight) {
+    if (entry.inFlight !== null) {
         return entry.inFlight;
     }
 

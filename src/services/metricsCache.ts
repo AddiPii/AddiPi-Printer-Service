@@ -41,7 +41,7 @@ export async function getMetricsCached(
         return cachedResponse;
     }
 
-    if (inFlight) {
+    if (inFlight !== null) {
         return inFlight;
     }
 
