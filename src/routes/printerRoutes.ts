@@ -14,9 +14,19 @@ import {
 } from '../controllers/printerController.js';
 import requireAuth from '../middleware/requireAuth.js';
 import requireAdmin from '../middleware/requireAdmin.js';
+import { DEFAULT_DEVICE_ID, recordViewerActivity } from '../services/printerStatusCache.js';
 
 
 export const printerRouter = Router()
+
+printerRouter.use((req, _res, next) => {
+    const deviceId =
+        (typeof req.query.deviceId === 'string' && req.query.deviceId) ||
+        (req.body && typeof req.body === 'object' && typeof req.body.deviceId === 'string' && req.body.deviceId) ||
+        DEFAULT_DEVICE_ID;
+    recordViewerActivity(deviceId);
+    next();
+});
 
 
 printerRouter.get('/jobs', getAllJobs);
