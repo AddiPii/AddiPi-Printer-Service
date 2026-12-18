@@ -49,6 +49,8 @@ export type StatusFetchOutcome =
     | { ok: true; httpStatus: 200; body: CachedPrinterStatusPayload; fromCache: boolean }
     | { ok: false; httpStatus: 503 | 504; body: CachedStatusError['body']; fromCache: boolean };
 
+export type StatusFetchSource = 'viewer' | 'monitor';
+
 interface DeviceCacheEntry {
     data: CachedPrinterStatusPayload | null;
     fetchedAt: number;
@@ -78,7 +80,8 @@ function getOrCreateEntry(deviceId: string): DeviceCacheEntry {
 
 async function fetchStatusFromIoTHub(
     deviceId: string,
-    entry: DeviceCacheEntry
+    entry: DeviceCacheEntry,
+    source: StatusFetchSource = 'viewer'
 ): Promise<StatusFetchOutcome> {
     if (entry.inFlight) {
         return entry.inFlight;
@@ -88,7 +91,7 @@ async function fetchStatusFromIoTHub(
         try {
             const methodParams = {
                 methodName: 'getStatus',
-                payload: {},
+                payload: { source },
                 responseTimeoutInSeconds: 20,
             };
 
@@ -207,7 +210,7 @@ function ensurePollingStarted(deviceId: string, entry: DeviceCacheEntry): void {
             return;
         }
 
-        void fetchStatusFromIoTHub(deviceId, entry);
+        void fetchStatusFromIoTHub(deviceId, entry, 'viewer');
     }, POLL_INTERVAL_MS);
 
     entry.pollTimer.unref?.();
@@ -250,7 +253,20 @@ export async function getPrinterStatusForViewer(
         };
     }
 
-    return fetchStatusFromIoTHub(deviceId, entry);
+    return fetchStatusFromIoTHub(deviceId, entry, 'viewer');
+}
+
+/**
+ * Rejestruje aktywność użytkownika z dowolnego żądania przeglądarki (/printer/*).
+ * Podtrzymuje odświeżanie statusu w tle, dopóki lampka świeci bez aktywnego druku.
+ */
+export function recordViewerActivity(deviceId: string = DEFAULT_DEVICE_ID): void {
+    const entry = getOrCreateEntry(deviceId);
+    entry.lastViewerAt = Date.now();
+
+    if (entry.data?.lightOn === true && !entry.data?.isPrinting) {
+        ensurePollingStarted(deviceId, entry);
+    }
 }
 
 /**
@@ -276,7 +292,7 @@ export async function getPrinterStatusForMonitor(
         return null;
     }
 
-    const outcome = await fetchStatusFromIoTHub(deviceId, entry);
+    const outcome = await fetchStatusFromIoTHub(deviceId, entry, 'monitor');
     return outcome.ok ? outcome.body : null;
 }
 
