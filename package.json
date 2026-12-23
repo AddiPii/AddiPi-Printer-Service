@@ -7,7 +7,7 @@
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "build": "tsc",
     "start": "npx tsc && node dist/index.js",
-    "lint": "eslint . --ext .ts",
+    "lint": "eslint .",
     "test": "npm run build && node --test tests/*.test.mjs",
     "pi-device": "tsx src/pi-device.ts"
   },
