@@ -8,7 +8,7 @@ import {
 
 describe('Printer-Service buildGetAllJobsQuery', () => {
   it('uses safe defaults and parameterized pagination when params are omitted', () => {
-    const { querySpec, limit, offset } = buildGetAllJobsQuery({});
+    const { querySpec, countQuerySpec, limit, offset } = buildGetAllJobsQuery({});
 
     assert.equal(limit, 50);
     assert.equal(offset, 0);
@@ -20,10 +20,14 @@ describe('Printer-Service buildGetAllJobsQuery', () => {
       { name: '@offset', value: 0 },
       { name: '@limit', value: 50 },
     ]);
+    assert.deepEqual(countQuerySpec, {
+      query: 'SELECT VALUE COUNT(1) FROM c',
+      parameters: [],
+    });
   });
 
   it('parameterizes valid status, limit, and offset', () => {
-    const { querySpec, limit, offset } = buildGetAllJobsQuery({
+    const { querySpec, countQuerySpec, limit, offset } = buildGetAllJobsQuery({
       status: 'printing',
       limit: '25',
       offset: '10',
@@ -40,6 +44,10 @@ describe('Printer-Service buildGetAllJobsQuery', () => {
       { name: '@offset', value: 10 },
       { name: '@limit', value: 25 },
     ]);
+    assert.deepEqual(countQuerySpec, {
+      query: 'SELECT VALUE COUNT(1) FROM c WHERE c.status = @status',
+      parameters: [{ name: '@status', value: 'printing' }],
+    });
   });
 
   it('keeps SQL injection payloads in status strictly inside @status parameter', () => {
