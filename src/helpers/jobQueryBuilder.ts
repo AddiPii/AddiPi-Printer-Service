@@ -47,7 +47,12 @@ export function buildGetAllJobsQuery(params: {
     status?: unknown;
     limit?: unknown;
     offset?: unknown;
-}): { querySpec: SqlQuerySpec; limit: number; offset: number } {
+}): {
+    querySpec: SqlQuerySpec;
+    countQuerySpec: SqlQuerySpec;
+    limit: number;
+    offset: number;
+} {
     let trimmedStatus: string | undefined;
 
     if (params.status !== undefined && params.status !== '') {
@@ -85,6 +90,10 @@ export function buildGetAllJobsQuery(params: {
                     { name: '@limit', value: limit },
                 ],
             },
+            countQuerySpec: {
+                query: 'SELECT VALUE COUNT(1) FROM c WHERE c.status = @status',
+                parameters: [{ name: '@status', value: trimmedStatus }],
+            },
             limit,
             offset,
         };
@@ -97,6 +106,10 @@ export function buildGetAllJobsQuery(params: {
                 { name: '@offset', value: offset },
                 { name: '@limit', value: limit },
             ],
+        },
+        countQuerySpec: {
+            query: 'SELECT VALUE COUNT(1) FROM c',
+            parameters: [],
         },
         limit,
         offset,

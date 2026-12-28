@@ -37,19 +37,27 @@ const container: Container = initCosmosContainer(
 // GET /printer/jobs - Lista wszystkich jobow
 export async function getAllJobs(req: Request, res: Response): Promise<void> {
     try {
-        const { querySpec, limit, offset } = buildGetAllJobsQuery({
+        const { querySpec, countQuerySpec, limit, offset } = buildGetAllJobsQuery({
             status: req.query.status,
             limit: req.query.limit,
             offset: req.query.offset,
         })
 
-        const { resources: jobs } = await container.items.query(querySpec).fetchAll()
+        const [{ resources: jobs }, { resources: countResources }] = await Promise.all([
+            container.items.query(querySpec).fetchAll(),
+            container.items.query<number>(countQuerySpec).fetchAll(),
+        ])
+
+        const total = Number(countResources[0] ?? 0)
+        const hasMore = offset + jobs.length < total
 
         res.json({
             jobs,
             count: jobs.length,
+            total,
             limit,
             offset,
+            hasMore,
         })
     } catch (error) {
         if (error instanceof QueryValidationError) {
